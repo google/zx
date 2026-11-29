@@ -992,6 +992,99 @@ describe('core', () => {
         assert.equal(r5.value.ok, false)
       })
 
+      test('propagates rejection from halted and pre-start failing processes', async () => {
+        const unhandled = []
+        const onUnhandled = (err) => unhandled.push(err)
+        process.on('unhandledRejection', onUnhandled)
+
+        try {
+          const $h = $({ halt: true })
+
+          await assert.rejects(
+            () => $h`exit 1`.pipe`cat`.run(),
+            (e) => e.exitCode === 1 && e.ok === false
+          )
+
+          await assert.rejects(
+            () => $h`echo foo && exit 1`.pipe($h`cat`).run(),
+            (e) => e.exitCode === 1 && e.ok === false && e.stdout === 'foo\n'
+          )
+
+          const p1 = $h`exit 1`
+          const p2 = p1.pipe($`cat`)
+          p1.run()
+          await assert.rejects(
+            () => p2,
+            (e) => e.exitCode === 1 && e.ok === false
+          )
+
+          const nothrowDest = await $h`echo bar && exit 1`
+            .pipe($({ halt: true, nothrow: true })`cat`)
+            .run()
+          assert.equal(nothrowDest.exitCode, 1)
+          assert.equal(nothrowDest.ok, false)
+          assert.equal(nothrowDest.stdout, 'bar\n')
+
+          const nothrowSrc = await $({ halt: true, nothrow: true })`
+            echo hello && exit 1
+          `.pipe`cat`.run()
+          assert.equal(nothrowSrc.exitCode, 0)
+          assert.equal(nothrowSrc.stdout.trim(), 'hello')
+
+          const m1 = $h`sleep 0.2 && echo ok`
+          const m2 = $h`exit 2`
+          const m3 = $h`cat`
+          m1.pipe(m3)
+          m2.pipe(m3)
+          await assert.rejects(
+            () => m3.run(),
+            (e) => e.exitCode === 2 && e.ok === false
+          )
+          await m1.catch(() => {})
+
+          const u1 = $h`exit 1`
+          const u2 = $h`echo survived`
+          u1.pipe(u2)
+          u1.unpipe(u2)
+          u1.run()
+          const uRes = await u2.run()
+          assert.equal(uRes.exitCode, 0)
+          assert.equal(uRes.stdout, 'survived\n')
+
+          const missingDir = '/definitely-missing-zx-dir-12345'
+          await assert.rejects(
+            () => $({ halt: true, cwd: missingDir })`echo hi`.pipe`cat`.run(),
+            (e) => /does not exist/.test(e.message)
+          )
+
+          const hMissing = $({ halt: true, cwd: missingDir })`echo hi`
+          const hMissingDest = hMissing.pipe`cat`
+          hMissing.run()
+          await assert.rejects(
+            () => hMissingDest,
+            (e) => /does not exist/.test(e.message)
+          )
+
+          const nhMissing = $({ cwd: missingDir })`echo hi`
+          await assert.rejects(
+            () => nhMissing.pipe`cat`,
+            (e) => /does not exist/.test(e.message)
+          )
+
+          const asyncDest = $`exit 1`
+            .pipe`cat ${new Promise((r) => setTimeout(() => r('-'), 50))}`
+          await assert.rejects(
+            () => asyncDest,
+            (e) => e.exitCode === 1 && e.ok === false
+          )
+
+          await sleep(50)
+          assert.deepEqual(unhandled, [])
+        } finally {
+          process.off('unhandledRejection', onUnhandled)
+        }
+      })
+
       test('pipes particular stream: stdout, stderr, stdall', async () => {
         const p = $`echo foo >&2; sleep 0.01 && echo bar`
         const o1 = (await p.pipe.stderr`cat`).toString()

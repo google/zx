@@ -321,6 +321,7 @@ export class ProcessPromise extends Promise<ProcessOutput> {
           new Error(`The working directory '${cwd}' does not exist.`)
         )
       )
+      $.ee.emit('end')
       return this
     }
 
@@ -353,6 +354,13 @@ export class ProcessPromise extends Promise<ProcessOutput> {
             $.cmd = await self.cmd
             ctx.cmd = self.fullCmd
           }
+          if (self.isSettled()) return
+        } catch (error) {
+          self.finalize(ProcessOutput.fromError(error as Error))
+          $.ee.emit('end')
+          return
+        }
+        try {
           cb()
         } catch (error) {
           self.finalize(ProcessOutput.fromError(error as Error))
@@ -410,9 +418,24 @@ export class ProcessPromise extends Promise<ProcessOutput> {
     signal?: ProcessOutput['signal'],
     cause?: ProcessOutput['cause']
   ): void {
-    if (!this.isRunning()) return
+    if (this.isSettled()) return
     this._breakerData = { exitCode, signal, cause }
-    this.kill(signal)
+    if (this.isRunning() && this.child) {
+      this.kill(signal).catch(noop)
+      return
+    }
+    if (this.isHalted() || this.isRunning()) {
+      this.finalize(
+        new ProcessOutput({
+          code: exitCode ?? null,
+          signal: signal ?? null,
+          error: cause ?? null,
+          duration: 0,
+          store: this._zurk?.store ?? { stdout: [], stderr: [], stdall: [] },
+          from: this._snapshot.from,
+        })
+      )
+    }
   }
 
   private finalize(output: ProcessOutput, legacy = false): void {
@@ -669,7 +692,7 @@ export class ProcessPromise extends Promise<ProcessOutput> {
       })
     }
     const fill = () => {
-      for (const chunk of this._zurk!.store[source]) from.write(chunk)
+      for (const chunk of this._zurk?.store[source] || []) from.write(chunk)
     }
     const fillSettled = () => {
       if (!output) return
@@ -693,11 +716,9 @@ export class ProcessPromise extends Promise<ProcessOutput> {
 
     if (isP) {
       from.pipe(dest._stdin)
-      if (this.isHalted()) ee.once('start', () => dest.run())
-      else {
-        dest.run()
-        this.catch((e) => dest.break(e.exitCode, e.signal, e.cause))
-      }
+      if (this.isHalted()) ee.once('start', () => check() && dest.run())
+      else dest.run()
+      this.catch((e) => check() && dest.break(e.exitCode, e.signal, e.cause))
       fillSettled()
       return dest
     }

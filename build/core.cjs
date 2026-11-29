@@ -546,6 +546,7 @@ var _ProcessPromise = class _ProcessPromise extends Promise {
           new Error(`The working directory '${cwd}' does not exist.`)
         )
       );
+      $2.ee.emit("end");
       return this;
     }
     if ($2.preferLocal) {
@@ -575,6 +576,13 @@ var _ProcessPromise = class _ProcessPromise extends Promise {
               $2.cmd = yield self.cmd;
               ctx.cmd = self.fullCmd;
             }
+            if (self.isSettled()) return;
+          } catch (error) {
+            self.finalize(ProcessOutput.fromError(error));
+            $2.ee.emit("end");
+            return;
+          }
+          try {
             cb();
           } catch (error) {
             self.finalize(ProcessOutput.fromError(error));
@@ -617,9 +625,25 @@ var _ProcessPromise = class _ProcessPromise extends Promise {
     return this;
   }
   break(exitCode, signal, cause) {
-    if (!this.isRunning()) return;
+    var _a, _b;
+    if (this.isSettled()) return;
     this._breakerData = { exitCode, signal, cause };
-    this.kill(signal);
+    if (this.isRunning() && this.child) {
+      this.kill(signal).catch(import_util.noop);
+      return;
+    }
+    if (this.isHalted() || this.isRunning()) {
+      this.finalize(
+        new ProcessOutput({
+          code: exitCode != null ? exitCode : null,
+          signal: signal != null ? signal : null,
+          error: cause != null ? cause : null,
+          duration: 0,
+          store: (_b = (_a = this._zurk) == null ? void 0 : _a.store) != null ? _b : { stdout: [], stderr: [], stdall: [] },
+          from: this._snapshot.from
+        })
+      );
+    }
   }
   finalize(output, legacy = false) {
     if (this.isSettled()) return;
@@ -829,7 +853,8 @@ var _ProcessPromise = class _ProcessPromise extends Promise {
       });
     };
     const fill = () => {
-      for (const chunk of this._zurk.store[source]) from.write(chunk);
+      var _a;
+      for (const chunk of ((_a = this._zurk) == null ? void 0 : _a.store[source]) || []) from.write(chunk);
     };
     const fillSettled = () => {
       if (!output) return;
@@ -849,11 +874,9 @@ var _ProcessPromise = class _ProcessPromise extends Promise {
     }
     if (isP) {
       from.pipe(dest._stdin);
-      if (this.isHalted()) ee.once("start", () => dest.run());
-      else {
-        dest.run();
-        this.catch((e) => dest.break(e.exitCode, e.signal, e.cause));
-      }
+      if (this.isHalted()) ee.once("start", () => check() && dest.run());
+      else dest.run();
+      this.catch((e) => check() && dest.break(e.exitCode, e.signal, e.cause));
       fillSettled();
       return dest;
     }
