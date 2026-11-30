@@ -139,7 +139,7 @@ export function fetch(
           })(dest as TemplateStringsArray, ...args)
         : dest
       p.then(
-        (r) => responseToReadable(r, rs).pipe(_dest.run?.()),
+        (r) => responseToReadable(r, rs).pipe(_dest.run?.() ?? _dest),
         (err) => _dest.abort?.(err)
       )
       return _dest
