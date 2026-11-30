@@ -17,6 +17,7 @@ import { test, describe, before, after, it } from 'node:test'
 import { inspect } from 'node:util'
 import { basename } from 'node:path'
 import { WriteStream } from 'node:fs'
+import { createServer } from 'node:http'
 import { Readable, Transform, Writable } from 'node:stream'
 import { Socket } from 'node:net'
 import { ChildProcess } from 'node:child_process'
@@ -881,6 +882,36 @@ describe('core', () => {
 
           assert.match(o1.stdout, /"name": "zx"/)
           assert.equal(o1.stdout, o2.stdout)
+        })
+
+        test('fetch (pipe) > Writable', async () => {
+          const server = createServer((_, res) => res.end('test'))
+          await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+          const chunks = []
+          const dest = new Writable({
+            write(chunk, _enc, cb) {
+              chunks.push(chunk)
+              cb()
+            },
+          })
+          try {
+            const returned = fetch(
+              `http://127.0.0.1:${server.address().port}`
+            ).pipe(dest)
+            assert.equal(returned, dest)
+            await Promise.race([
+              new Promise((resolve, reject) => {
+                dest.once('finish', resolve)
+                dest.once('error', reject)
+              }),
+              sleep(2000).then(() => {
+                throw new Error('Writable did not receive the response body')
+              }),
+            ])
+            assert.equal(Buffer.concat(chunks).toString(), 'test')
+          } finally {
+            server.close()
+          }
         })
 
         test('$ > stream > $', async () => {
