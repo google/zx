@@ -106,7 +106,7 @@ export function parseDuration(d: Duration) {
     if (isNaN(d) || d < 0) throw new Error(`Invalid duration: "${d}".`)
     return d
   }
-  const [m, v, u] = d.match(/^(\d+)(m?s?)$/) || []
+  const [m, v, u] = d.match(/^(\d+(?:\.\d+)?)(m?s?)$/) || []
   if (!m) throw new Error(`Unknown duration: "${d}".`)
 
   return +v * ({ s: 1000, ms: 1, m: 60_000 }[u] || 1)
