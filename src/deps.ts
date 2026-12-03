@@ -60,7 +60,7 @@ const installers: Record<any, DepsInstaller> = {
       prefix && `--prefix=${prefix}`,
       registry && `--registry=${registry}`,
     ].filter(Boolean)
-    await $`npm install ${flags} ${packages}`.nothrow()
+    await $`npm install ${flags} -- ${packages}`.nothrow()
   },
 }
 
@@ -86,7 +86,7 @@ export function parseDeps(content: string): Record<string, string> {
 }
 
 function parsePackageName(path?: string): string | undefined {
-  if (!path || path.includes(':')) return
+  if (!path || path.includes(':') || path.startsWith('-')) return
 
   const name = nameRe.exec(path)?.groups?.name
   if (name && !builtins.has(name)) return name
