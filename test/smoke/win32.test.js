@@ -39,6 +39,9 @@ _describe('win32', () => {
       usePowerShell()
       const p = await $`echo ${`Windows 'rulez!'`}`
       assert.match(p.stdout, /Windows 'rulez!'/)
+      assert.equal((await $`echo ${'@foo'}`).stdout.trim(), '@foo')
+      assert.equal((await $`echo ${'a,b'}`).stdout.trim(), 'a,b')
+      assert.equal((await $`echo ${'--%'}`).stdout.trim(), '--%')
     })
   })
 
