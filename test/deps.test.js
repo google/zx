@@ -13,8 +13,9 @@
 // limitations under the License.
 
 import assert from 'node:assert'
+import cp from 'node:child_process'
 import { test, describe } from 'node:test'
-import { $, tmpfile, tmpdir, fs, path } from '../build/index.js'
+import { $, within, tmpfile, tmpdir, fs, path } from '../build/index.js'
 import { installDeps, parseDeps } from '../build/deps.cjs'
 
 const __dirname = new URL('.', import.meta.url).pathname
@@ -90,6 +91,26 @@ describe('deps', () => {
       await installDeps({}, cwd)
       assert(!fs.existsSync(path.join(cwd, 'node_modules')))
     })
+
+    test('separates flags from packages with --', async () => {
+      const cmds = []
+      await within(async () => {
+        $.log = (entry) => {
+          if (entry.kind === 'cmd') cmds.push(entry.cmd)
+        }
+        $.spawn = (_cmd, _args, opts) =>
+          cp.spawn(process.execPath, ['-e', ''], { ...opts, shell: false })
+        await installDeps(
+          { foo: '1.0.0', '--global': 'latest' },
+          '/tmp/zx-test'
+        )
+      })
+      assert.equal(cmds.length, 1)
+      assert.equal(
+        cmds[0],
+        'npm install --no-save --no-audit --no-fund --prefix=/tmp/zx-test -- foo@1.0.0 --global@latest'
+      )
+    })
   })
 
   describe('parseDeps()', () => {
@@ -126,6 +147,12 @@ describe('deps', () => {
         [`import('node:crypto')`, {}],
         [`import { promises } from 'node:fs/promises'`, {}],
         [`import * as assert from 'node:assert/strict'`, {}],
+        // ignores leading-dash specifiers
+        [`import '-g'`, {}],
+        [`import '--global'`, {}],
+        [`require('--force')`, {}],
+        [`import('--ignore-scripts')`, {}],
+        [`require('-foo/bar')`, {}],
       ].forEach(([input, result]) => {
         assert.deepEqual(parseDeps(input), result)
       })
