@@ -19,7 +19,7 @@ export function transformMarkdown(buf: Buffer | string): string {
   const out: string[] = []
   const tabRe = /^(  +|\t)/
   const fenceRe =
-    /^(?<indent> {0,3})(?<fence>(`{3,20}|~{3,20}))(?:(?<js>js|javascript|ts|typescript)|(?<bash>sh|shell|bash)|.*)$/
+    /^(?<indent> {0,3})(?<fence>(`{3,20}|~{3,20}))(?:[ \t]*(?:(?<js>js|javascript|ts|typescript)|(?<bash>sh|shell|bash))(?:[ \t]+.*)?|.*)$/
 
   let state = 'root'
   let prevEmpty = true
@@ -94,6 +94,10 @@ export function transformMarkdown(buf: Buffer | string): string {
         }
         break
     }
+  }
+
+  if (state === 'fence' && closeOut) {
+    out.push(closeOut)
   }
 
   return out.join('\n')

@@ -122,4 +122,29 @@ echo "4"
     const expected = '// a\n// b\n// c\n// d\n// e\n// f'
     assert.equal(transformMarkdown(input), expected)
   })
+
+  test('supports info-string whitespace/attributes without matching unrelated prefixes', () => {
+    assert.equal(
+      transformMarkdown('``` js\nconsole.log(1)\n```'),
+      '\nconsole.log(1)\n'
+    )
+    assert.equal(
+      transformMarkdown('```ts title="demo"\nconst x: number = 1\n```'),
+      '\nconst x: number = 1\n'
+    )
+    assert.equal(
+      transformMarkdown('```bash -e\necho hi\n```'),
+      'await $`\necho hi\n`'
+    )
+    assert.equal(transformMarkdown('```json\n{"a":1}\n```'), '\n// {"a":1}\n')
+    assert.equal(transformMarkdown('```jsx\n<App />\n```'), '\n// <App />\n')
+    assert.equal(
+      transformMarkdown('```shellcheck\necho hi\n```'),
+      '\n// echo hi\n'
+    )
+  })
+
+  test('closes unclosed bash fences at EOF', () => {
+    assert.equal(transformMarkdown('```bash\necho hi'), 'await $`\necho hi\n`')
+  })
 })
