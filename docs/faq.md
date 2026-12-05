@@ -31,6 +31,43 @@ import {$} from 'zx'
 await $`date`
 ```
 
+## Testing a zx script
+
+Put command-running code in a function and let it take a configured `$` as an argument.
+In a test, override [`spawn`](/configuration#spawn) for that call to supply predictable output without changing the global `$`.
+
+```js
+// branch.mjs
+import {$} from 'zx'
+
+export async function currentBranch(run = $) {
+  const result = await run`git branch --show-current`
+  return result.stdout.trim()
+}
+```
+
+```js
+// branch.test.mjs
+import assert from 'node:assert/strict'
+import {spawn} from 'node:child_process'
+import test from 'node:test'
+import {$} from 'zx'
+import {currentBranch} from './branch.mjs'
+
+test('reads the current branch', async () => {
+  const run = $({
+    spawn: (_command, _args, options) => spawn(
+      process.execPath,
+      ['-e', 'console.log("main")'],
+      {...options, shell: false},
+    ),
+  })
+  assert.equal(await currentBranch(run), 'main')
+})
+```
+
+Run the example with `node --test branch.test.mjs`. The fixture runs Node in place of Git, so the test doesn't depend on the current branch.
+
 ## Attaching a profile
 
 By default `child_process` does not include aliases and bash functions.
