@@ -7,6 +7,10 @@ on:
 
 permissions: {}
 
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   npm_config_audit: false
   npm_config_fund: false
@@ -66,16 +70,16 @@ jobs:
     needs: [build, version]
     runs-on: ubuntu-latest
     permissions:
-      checks: read
-      statuses: write
-      contents: write
+      contents: read
       packages: write
       id-token: write
     env:
-      GOOGLE_NPM_REGISTRY: wombat-dressing-room.appspot.com
-      GOOGLE_NPM_TOKEN: ${{ secrets.AUTH_TOKEN }}
+      AR_PROJECT: oss-exit-gate-prod
+      AR_LOCATION: us
+      AR_REPO: zx--npm
+      GOOGLE_NPM_REGISTRY: us-npm.pkg.dev/oss-exit-gate-prod/zx--npm
+      MANIFEST_BUCKET: gs://oss-exit-gate-prod-projects-bucket/zx/npm/manifests
       GH_NPM_REGISTRY: npm.pkg.github.com
-      GH_NPM_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       ZX_VERSION: ${{ needs.version.outputs.v }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,28 +89,180 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
-      - name: Configure npmrc
-        run: |
-          echo "//${{ env.GOOGLE_NPM_REGISTRY }}/:_authToken=$GOOGLE_NPM_TOKEN" >> .npmrc
-          echo "//${{ env.GH_NPM_REGISTRY }}/:_authToken=$GH_NPM_TOKEN" >> .npmrc
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: build-${{ github.run_id }}
 
-      - name: pushing to ${{ env.GOOGLE_NPM_REGISTRY }}
+      - id: pack
+        name: Pack and validate tarballs before cloud authentication
+        shell: bash
+        env:
+          REPO_NAME: ${{ github.repository }}
         run: |
-          mv -f package-main.json package.json
-          npm publish --provenance --access=public --registry https://${{ env.GOOGLE_NPM_REGISTRY }}
+          set -euo pipefail
+          pack_root="${RUNNER_TEMP}/npm-pack"
+          rm -rf "${pack_root}"
+          mkdir -p "${pack_root}/main" "${pack_root}/lite" "${pack_root}/gh"
 
-      - name: pushing to ${{ env.GH_NPM_REGISTRY }}
-        run: |
-          cat <<< $(jq '.name="@${{ github.repository }}"' package.json) > package.json
-          npm publish --no-git-tag-version --access=public --registry https://${{ env.GH_NPM_REGISTRY }}
+          pack_and_verify() {
+            local subdir="$1"
+            local expected_name="$2"
+            local actual_name
+            actual_name="$(jq -er '.name' package.json)"
+            if [ "${actual_name}" != "${expected_name}" ]; then
+              echo "::error::Unexpected package name '${actual_name}' (expected '${expected_name}')" >&2
+              exit 1
+            fi
+            local dest="${pack_root}/${subdir}"
+            npm pack --ignore-scripts --pack-destination "${dest}" >/dev/null
+            shopt -s nullglob
+            local tarballs=("${dest}"/*.tgz)
+            if [ "${#tarballs[@]}" -ne 1 ]; then
+              echo "::error::Expected 1 tarball in ${dest}, found ${#tarballs[@]}" >&2
+              exit 1
+            fi
+            local tb="${tarballs[0]}"
+            local entries
+            entries="$(tar -tzf "${tb}")"
+            if printf '%s\n' "${entries}" | grep -Eq '(^|/)(gha-creds-[^/]*\.json|\.npmrc|manifest\.json)$'; then
+              echo "::error::Unexpected credential or manifest file detected in tarball: ${tb}" >&2
+              exit 1
+            fi
+            printf '%s' "${tb}"
+          }
 
-      - name: pushing lite snapshot to ${{ env.GOOGLE_NPM_REGISTRY }}
+          cp -f package-main.json package.json
+          main_tar="$(pack_and_verify main zx)"
+          main_ver="$(jq -er '.version' package.json)"
+
+          cp -f package-lite.json package.json
+          lite_tar="$(pack_and_verify lite zx)"
+          lite_ver="$(jq -er '.version' package.json)"
+
+          jq --arg name "@${REPO_NAME}" '.name = $name' package-main.json > package.json
+          gh_tar="$(pack_and_verify gh "@${REPO_NAME}")"
+
+          {
+            echo "main_tar=${main_tar}"
+            echo "main_ver=${main_ver}"
+            echo "lite_tar=${lite_tar}"
+            echo "lite_ver=${lite_ver}"
+            echo "gh_tar=${gh_tar}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Authenticate to Google Cloud for OSS Exit Gate
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: 'projects/305452601764/locations/global/workloadIdentityPools/builders/providers/github'
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      - name: Stage tarballs to Artifact Registry, GitHub Packages, and trigger OSS Exit Gate
+        shell: bash
+        env:
+          GH_NPM_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAIN_TAR: ${{ steps.pack.outputs.main_tar }}
+          MAIN_VER: ${{ steps.pack.outputs.main_ver }}
+          LITE_TAR: ${{ steps.pack.outputs.lite_tar }}
+          LITE_VER: ${{ steps.pack.outputs.lite_ver }}
+          GH_TAR: ${{ steps.pack.outputs.gh_tar }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          mv -f package-lite.json package.json
-          npm publish --provenance --access=public --no-git-tag-version --tag lite --registry https://${{ env.GOOGLE_NPM_REGISTRY }}
+          set -euo pipefail
+          umask 077
+
+          google_npmrc="$(mktemp "${RUNNER_TEMP}/exit-gate-npmrc.XXXXXX")"
+          gh_npmrc="$(mktemp "${RUNNER_TEMP}/gh-npmrc.XXXXXX")"
+          manifest_path="$(mktemp "${RUNNER_TEMP}/exit-gate-manifest.XXXXXX.json")"
+          trap 'rm -rf "${google_npmrc}" "${gh_npmrc}" "${manifest_path}" "${RUNNER_TEMP}/npm-pack"' EXIT
+
+          existing_pkg="$(gcloud artifacts packages list \
+            --project="${AR_PROJECT}" \
+            --location="${AR_LOCATION}" \
+            --repository="${AR_REPO}" \
+            --format=json | jq -r --arg pkg "zx" \
+              '.[] | select(.name == $pkg or (.name | endswith("/packages/" + $pkg)) or (.name | endswith("/packages/" + ($pkg | @uri)))) | .name')"
+
+          if [ -n "${existing_pkg}" ]; then
+            existing_vers_json="$(gcloud artifacts versions list \
+              --project="${AR_PROJECT}" \
+              --location="${AR_LOCATION}" \
+              --repository="${AR_REPO}" \
+              --package="zx" \
+              --format=json)"
+            for ver in "${MAIN_VER}" "${LITE_VER}"; do
+              match="$(printf '%s' "${existing_vers_json}" | jq -r --arg ver "${ver}" \
+                '.[] | select(.name == $ver or (.name | endswith("/versions/" + $ver)) or (.name | endswith("/versions/" + ($ver | @uri)))) | .name')"
+              if [ -n "${match}" ]; then
+                gcloud artifacts versions delete "${ver}" \
+                  --project="${AR_PROJECT}" \
+                  --location="${AR_LOCATION}" \
+                  --repository="${AR_REPO}" \
+                  --package="zx" \
+                  --delete-tags \
+                  --quiet
+              fi
+            done
+          fi
+
+          ACCESS_TOKEN="$(gcloud auth print-access-token)"
+          if [ -z "${ACCESS_TOKEN}" ]; then
+            echo "::error::Failed to obtain OAuth access token from gcloud."
+            exit 1
+          fi
+          echo "::add-mask::${ACCESS_TOKEN}"
+
+          cat <<NPMRC > "${google_npmrc}"
+          registry=https://${GOOGLE_NPM_REGISTRY}/
+          //${GOOGLE_NPM_REGISTRY}/:_authToken=${ACCESS_TOKEN}
+          //${GOOGLE_NPM_REGISTRY}/:always-auth=true
+          NPMRC
+
+          cat <<GHNPMRC > "${gh_npmrc}"
+          //${GH_NPM_REGISTRY}/:_authToken=${GH_NPM_TOKEN}
+          GHNPMRC
+
+          NPM_CONFIG_USERCONFIG="${google_npmrc}" npm publish "${MAIN_TAR}" \
+            --ignore-scripts \
+            --access public \
+            --provenance=false \
+            --registry="https://${GOOGLE_NPM_REGISTRY}/"
+
+          NPM_CONFIG_USERCONFIG="${google_npmrc}" npm publish "${LITE_TAR}" \
+            --ignore-scripts \
+            --access public \
+            --tag lite \
+            --provenance=false \
+            --registry="https://${GOOGLE_NPM_REGISTRY}/"
+
+          NPM_CONFIG_USERCONFIG="${gh_npmrc}" npm publish "${GH_TAR}" \
+            --ignore-scripts \
+            --access public \
+            --provenance=false \
+            --registry="https://${GH_NPM_REGISTRY}/"
+
+          jq -n \
+            --arg main_ver "${MAIN_VER}" \
+            --arg lite_ver "${LITE_VER}" \
+            '{
+              publish_all: false,
+              publishing_groups: [
+                {
+                  packages: [
+                    { name: "zx", version: $main_ver },
+                    { name: "zx", version: $lite_ver }
+                  ]
+                }
+              ]
+            }' > "${manifest_path}"
+
+          gcloud storage cp --if-generation-match=0 \
+            "${manifest_path}" \
+            "${MANIFEST_BUCKET}/manifest-${MAIN_VER}-${RUN_ID}-${RUN_ATTEMPT}.json"
+
+          echo "Release manifest uploaded for zx@${MAIN_VER} and zx@${LITE_VER}. npm publication will complete asynchronously."
 
   jsr-publish:
     needs: build
