@@ -43,7 +43,7 @@ var installers = {
       prefix && `--prefix=${prefix}`,
       registry && `--registry=${registry}`
     ].filter(Boolean);
-    yield import_index.$`npm install ${flags} ${packages}`.nothrow();
+    yield import_index.$`npm install ${flags} -- ${packages}`.nothrow();
   })
 };
 var builtins = new Set(import_node_module.builtinModules);
@@ -62,7 +62,7 @@ function parseDeps(content) {
 }
 function parsePackageName(path) {
   var _a, _b;
-  if (!path || path.includes(":")) return;
+  if (!path || path.includes(":") || path.startsWith("-")) return;
   const name = (_b = (_a = nameRe.exec(path)) == null ? void 0 : _a.groups) == null ? void 0 : _b.name;
   if (name && !builtins.has(name)) return name;
 }
