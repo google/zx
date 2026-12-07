@@ -81,10 +81,14 @@ describe('util', () => {
     assert.equal(quotePowerShell('string'), 'string')
     assert.equal(quotePowerShell(`'`), `''''`)
     assert.equal(quotePowerShell(''), `''`)
+    assert.equal(quotePowerShell('@foo'), `'@foo'`)
+    assert.equal(quotePowerShell('a,b'), `'a,b'`)
+    assert.equal(quotePowerShell('--%'), `'--%'`)
+    assert.equal(quotePowerShell('100%'), `'100%'`)
 
     const allowed =
-      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/.-+@:=,%'
-    assert.equal(quote(allowed), allowed)
+      'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_/.-+:='
+    assert.equal(quotePowerShell(allowed), allowed)
   })
 
   test('duration parsing works', () => {
